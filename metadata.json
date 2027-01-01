@@ -1,0 +1,6 @@
+{
+  "name": "Lucid World",
+  "description": "The Mind's Sandbox Simulation — an infinite blank-canvas 3D lucid dream environment for world generation, physics experimentation, autonomous dream characters, editable SVG layering, and cross-session dream memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
