@@ -179,6 +179,8 @@ export interface MorningJournalEntry {
   ts: string;
   text: string;
   lucid: boolean;
+  lucidityLevel?: 'none' | 'semi' | 'full';
+  skipped?: boolean;
   anomalies: string[];
   places: string[];
   figures: string[];
@@ -731,6 +733,34 @@ export function generateNightDream(
     }
   }
 
+  // If the dreamer has injected personal day-residue/journal seeds, guarantee at least 1 personal
+  // place and 1 personal anomaly appear in the ring so evening rehearsal mirrors real memories.
+  const personalPlaces = vocab.pools.place.filter((e) => e.isPersonalSeed);
+  if (personalPlaces.length > 0 && !places.some((p) => personalPlaces.some((s) => s.name === p.name))) {
+    const chosen = personalPlaces[Math.floor(rng() * personalPlaces.length)];
+    chosen.uses += 1;
+    const slotIdx = Math.floor(rng() * places.length);
+    places[slotIdx] = {
+      ...places[slotIdx],
+      name: chosen.name,
+      isInvented: !chosen.isOriginal,
+      entityKind: inferEntityKindForPlace(chosen.name, slotIdx),
+    };
+  }
+
+  const personalAnomalies = vocab.pools.anomaly.filter((e) => e.isPersonalSeed);
+  if (
+    personalAnomalies.length > 0 &&
+    !places.some((p) => p.isAnomaly && personalAnomalies.some((s) => s.name === p.anomalyDescription))
+  ) {
+    const chosenAnom = personalAnomalies[Math.floor(rng() * personalAnomalies.length)];
+    chosenAnom.uses += 1;
+    const targetAnomPlace = places.find((p) => p.isAnomaly) ?? places[0];
+    targetAnomPlace.isAnomaly = true;
+    targetAnomPlace.anomalyDescription = chosenAnom.name;
+    targetAnomPlace.finish = inferFinishForPlace(true, targetAnomPlace.isExit, targetAnomPlace.index);
+  }
+
   const startIndex = Math.floor(rng() * placeCount);
   places[startIndex].visited = true;
 
@@ -1048,6 +1078,44 @@ export function attemptMasteryAct(
   }
 
   return { nextState: updatedState, succeeded: true, probability: prob, message };
+}
+
+/**
+ * Deterministic lucid grounding action (rubbing hands / focusing on ground texture):
+ * calms dream instability by -0.22 (clamped at 0) without rolling failure or mutating imaginedSelf.
+ */
+export function groundDreamStability(state: ArcProgressionState): {
+  nextState: ArcProgressionState;
+  message: string;
+} {
+  const dream = state.activeDream;
+  if (!dream || dream.phase !== 'lucid') {
+    return {
+      nextState: state,
+      message: 'Grounding is available once lucid inside the dream.',
+    };
+  }
+
+  const nextInstability = Math.max(0, Math.round((dream.instability - 0.22) * 100) / 100);
+  const message = `Grounded awareness (hands & horizon focus): instability ${dream.instability.toFixed(2)} → ${nextInstability.toFixed(2)}.`;
+  const nextDream: DreamWorld5D = {
+    ...dream,
+    instability: nextInstability,
+    trace: [
+      ...dream.trace,
+      {
+        step: dream.stepsTaken,
+        phase: 'lucid',
+        placeIndex: dream.currentPlaceIndex,
+        text: message,
+      },
+    ].slice(-40),
+  };
+
+  return {
+    nextState: { ...state, activeDream: nextDream },
+    message,
+  };
 }
 
 /**
@@ -1584,6 +1652,8 @@ export function resolveRehearsalAnomalyCheck(
 export interface MorningJournalInput {
   text: string;
   lucid: boolean;
+  lucidityLevel?: 'none' | 'semi' | 'full';
+  skipped?: boolean;
   anomalies?: string[];
   places?: string[];
   figures?: string[];
@@ -1596,8 +1666,8 @@ export interface MorningJournalInput {
  * Morning: ingest a real dream report.
  * - Real dream signs become generator anomalies at weight 3.0 (never pruned)
  * - Real places, figures, and themes enter vocabulary at weight 3.0
- * - Anchor moves with real lucidity (+0.08 capped at 0.95) or missed anomalies (-0.02 floored at 0.05)
- * - Real lucid nights grow skill (+0.01 * max(1, acts.length), capped at 1.0)
+ * - Anchor moves with real lucidity (+0.08 capped at 0.95), semi-lucidity (+0.03), or missed anomalies (-0.02 floored at 0.05)
+ * - Real lucid nights grow skill (+0.01 * max(1, acts.length), capped at 1.0); semi-lucid grows (+0.005)
  */
 export function ingestMorningJournal(
   state: ArcProgressionState,
@@ -1606,19 +1676,28 @@ export function ingestMorningJournal(
   const cleanList = (arr?: string[]) =>
     (arr ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
 
-  const anomalies = cleanList(input.anomalies);
-  const places = cleanList(input.places);
-  const figures = cleanList(input.figures);
-  const themes = cleanList(input.themes);
-  const acts = cleanList(input.acts);
-  const emotion = input.emotion && input.emotion.trim() ? input.emotion.trim() : null;
+  const skipped = Boolean(input.skipped);
+  const anomalies = skipped ? [] : cleanList(input.anomalies);
+  const places = skipped ? [] : cleanList(input.places);
+  const figures = skipped ? [] : cleanList(input.figures);
+  const themes = skipped ? [] : cleanList(input.themes);
+  const acts = skipped ? [] : cleanList(input.acts);
+  const emotion = !skipped && input.emotion && input.emotion.trim() ? input.emotion.trim() : null;
   const text = input.text.trim();
 
+  const resolvedLevel: 'none' | 'semi' | 'full' = skipped
+    ? 'none'
+    : input.lucidityLevel ?? (input.lucid ? 'full' : 'none');
+  const isFullLucid = resolvedLevel === 'full';
+  const isSemiLucid = resolvedLevel === 'semi';
+
   let working = state;
-  for (const item of anomalies) working = addPersonalSeed(working, 'anomaly', item, emotion);
-  for (const item of places) working = addPersonalSeed(working, 'place', item, emotion);
-  for (const item of figures) working = addPersonalSeed(working, 'figure', item, emotion);
-  for (const item of themes) working = addPersonalSeed(working, 'theme', item, emotion);
+  if (!skipped) {
+    for (const item of anomalies) working = addPersonalSeed(working, 'anomaly', item, emotion);
+    for (const item of places) working = addPersonalSeed(working, 'place', item, emotion);
+    for (const item of figures) working = addPersonalSeed(working, 'figure', item, emotion);
+    for (const item of themes) working = addPersonalSeed(working, 'theme', item, emotion);
+  }
 
   const anchorBefore = working.anchor;
   let anchorAfter = anchorBefore;
@@ -1627,7 +1706,7 @@ export function ingestMorningJournal(
   let missedAnomalies = working.bridge.missedAnomalies;
   let lucidReports = working.bridge.lucidReports;
 
-  if (input.lucid) {
+  if (isFullLucid) {
     lucidReports += 1;
     caughtAnomalies += anomalies.length;
     anchorAfter = Math.min(0.95, Math.round((anchorBefore + 0.08) * 1000) / 1000);
@@ -1635,7 +1714,11 @@ export function ingestMorningJournal(
       1.0,
       Math.round((working.skill + 0.01 * Math.max(1, acts.length)) * 1000) / 1000
     );
-  } else {
+  } else if (isSemiLucid) {
+    caughtAnomalies += anomalies.length;
+    anchorAfter = Math.min(0.95, Math.round((anchorBefore + 0.03) * 1000) / 1000);
+    nextSkill = Math.min(1.0, Math.round((working.skill + 0.005) * 1000) / 1000);
+  } else if (!skipped) {
     missedAnomalies += anomalies.length;
     if (anomalies.length > 0) {
       anchorAfter = Math.max(0.05, Math.round((anchorBefore - 0.02) * 1000) / 1000);
@@ -1645,8 +1728,10 @@ export function ingestMorningJournal(
   const entry: MorningJournalEntry = {
     id: `jrn-${Date.now()}-${working.bridge.reports + 1}`,
     ts: new Date().toISOString(),
-    text: text || '(Morning dream note)',
-    lucid: input.lucid,
+    text: text || (skipped ? '(Skipped morning journal)' : '(Morning dream note)'),
+    lucid: isFullLucid,
+    lucidityLevel: resolvedLevel,
+    skipped,
     anomalies,
     places,
     figures,

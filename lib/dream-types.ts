@@ -135,4 +135,6 @@ export type StudioDrawer =
   | 'mind_lab'
   | 'layers'
   | 'memory'
-  | 'reality';
+  | 'reality'
+  | 'vault_lifeos'
+  | 'morning_capture';
