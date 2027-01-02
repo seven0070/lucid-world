@@ -35,15 +35,31 @@ interface MorningCaptureModalProps {
 
 const EMOTION_PILLS = ['Wonder', 'Calm', 'Urgent', 'Uncanny', 'Nostalgic', 'Joy'] as const;
 
+interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
+  readonly length: number;
+  [index: number]: { transcript: string } | undefined;
+}
+
 interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult:
+    | ((ev: { resultIndex?: number; results: ArrayLike<SpeechRecognitionResultLike> }) => void)
+    | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+}
+
+type ChipCategory = 'anomaly' | 'place' | 'figure';
+
+interface DreamSignChip {
+  key: string;
+  kind: ChipCategory;
+  text: string;
 }
 
 export default function MorningCaptureModal({
@@ -55,7 +71,8 @@ export default function MorningCaptureModal({
   const [text, setText] = useState('');
   const [lucidityLevel, setLucidityLevel] = useState<LucidityLevel>('none');
   const [emotion, setEmotion] = useState<string | null>(null);
-  const [selectedSigns, setSelectedSigns] = useState<string[]>([]);
+  const [customSigns, setCustomSigns] = useState<string[]>([]);
+  const [excludedChipKeys, setExcludedChipKeys] = useState<string[]>([]);
   const [customSign, setCustomSign] = useState('');
   const [tlrOutcome, setTlrOutcome] = useState<TlrCueOutcome | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -83,27 +100,35 @@ export default function MorningCaptureModal({
   }, [onClose]);
 
   const detected = useMemo(() => extractDreamSignsFromText(text), [text]);
-  const suggestedChips = useMemo(() => {
-    const merged = [
-      ...detected.anomalies,
-      ...detected.places,
-      ...detected.figures,
-      ...selectedSigns,
-    ];
-    return [...new Set(merged)].slice(0, 12);
-  }, [detected, selectedSigns]);
+  const suggestedChips = useMemo<DreamSignChip[]>(() => {
+    const out: DreamSignChip[] = [];
+    const seen = new Set<string>();
+    const push = (kind: ChipCategory, val: string) => {
+      const key = `${kind}:${val.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ key, kind, text: val });
+    };
+    detected.anomalies.forEach((s) => push('anomaly', s));
+    detected.places.forEach((s) => push('place', s));
+    detected.figures.forEach((s) => push('figure', s));
+    customSigns.forEach((s) => push('anomaly', s));
+    return out.slice(0, 14);
+  }, [detected, customSigns]);
 
-  const toggleChip = (chip: string) => {
-    setSelectedSigns((prev) =>
-      prev.includes(chip) ? prev.filter((c) => c !== chip) : [...prev, chip]
+  const toggleChip = (key: string) => {
+    setExcludedChipKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
   };
 
   const handleAddCustomSign = () => {
     const cleaned = customSign.trim();
     if (!cleaned) return;
-    if (!selectedSigns.includes(cleaned)) {
-      setSelectedSigns((prev) => [...prev, cleaned]);
+    const key = `anomaly:${cleaned.toLowerCase()}`;
+    setExcludedChipKeys((prev) => prev.filter((k) => k !== key));
+    if (!customSigns.some((s) => s.toLowerCase() === cleaned.toLowerCase())) {
+      setCustomSigns((prev) => [...prev, cleaned]);
     }
     setCustomSign('');
   };
@@ -126,8 +151,11 @@ export default function MorningCaptureModal({
     rec.interimResults = false;
     rec.onresult = (ev) => {
       const parts: string[] = [];
-      for (let i = 0; i < ev.results.length; i++) {
-        const t = ev.results[i]?.[0]?.transcript;
+      const startIndex = typeof ev.resultIndex === 'number' ? ev.resultIndex : 0;
+      for (let i = startIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        if (res && res.isFinal === false) continue;
+        const t = res?.[0]?.transcript;
         if (t) parts.push(t.trim());
       }
       if (parts.length > 0) {
@@ -143,14 +171,17 @@ export default function MorningCaptureModal({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const activeAnomalies = [...new Set([...detected.anomalies, ...selectedSigns])];
+    const activeChips = suggestedChips.filter((c) => !excludedChipKeys.includes(c.key));
+    const anomalies = activeChips.filter((c) => c.kind === 'anomaly').map((c) => c.text);
+    const places = activeChips.filter((c) => c.kind === 'place').map((c) => c.text);
+    const figures = activeChips.filter((c) => c.kind === 'figure').map((c) => c.text);
     onSubmit({
       text: text.trim() || '(Morning dream fragment logged)',
       lucidityLevel,
       skipped: false,
-      anomalies: activeAnomalies,
-      places: detected.places,
-      figures: detected.figures,
+      anomalies,
+      places,
+      figures,
       themes: detected.themes,
       emotion,
       tlrOutcome,
@@ -270,25 +301,27 @@ export default function MorningCaptureModal({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#cbd2df]">
-                Dream Signs (auto-seeded to tonight&apos;s 6D rehearsal at weight 3.0)
+                Dream Signs (click to include/exclude · seeded at weight 3.0)
               </span>
             </div>
             {suggestedChips.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {suggestedChips.map((chip) => {
-                  const picked = selectedSigns.includes(chip) || detected.anomalies.includes(chip);
+                  const picked = !excludedChipKeys.includes(chip.key);
                   return (
                     <button
-                      key={chip}
+                      key={chip.key}
                       type="button"
-                      onClick={() => toggleChip(chip)}
+                      aria-pressed={picked}
+                      onClick={() => toggleChip(chip.key)}
                       className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
                         picked
                           ? 'bg-[#19332a] border-[#56b895]/50 text-[#9de3c8]'
-                          : 'bg-[#161b26] border-white/12 text-[#b8c1d1] hover:border-white/25'
+                          : 'bg-[#161b26] border-white/12 text-[#8f99ad] line-through hover:border-white/25'
                       }`}
                     >
-                      {chip}
+                      <span className="opacity-70 mr-1">{chip.kind}:</span>
+                      {chip.text}
                     </button>
                   );
                 })}

@@ -13,6 +13,7 @@ import {
   parseImportedMemories,
   redactTextForCloud,
   sanitizeEntitiesForCloud,
+  sanitizeReplayBufferForCloud,
   sha256Hex,
   syncDreamSignsToArc,
   verifyLedgerChain,
@@ -100,17 +101,60 @@ describe('Task 1: Browser-Native NeuroVault Ledger', () => {
         position: { x: 0, y: 0, z: -10 },
         note: 'Personal seed from alice@example.com',
       }),
+      createEntityRecord({
+        id: 'e2',
+        kind: 'arch',
+        name: 'Childhood House [Exit]',
+        position: { x: 5, y: 0, z: -10 },
+        note: 'Dream exit',
+      }),
+      createEntityRecord({
+        id: 'e3',
+        kind: 'cottage',
+        name: 'Childhood House II',
+        position: { x: 8, y: 0, z: -10 },
+        note: 'Cloned structure',
+      }),
+      createEntityRecord({
+        id: 'e4',
+        kind: 'temple',
+        name: 'Glass Stairwell',
+        position: { x: -4, y: 0, z: -10 },
+        note: 'Anomaly place: secret basement elevator floods',
+      }),
     ];
-    const personalSeeds = new Set(['childhood house']);
+    const personalSeeds = new Set(['childhood house', 'secret basement elevator floods']);
 
     const shielded = sanitizeEntitiesForCloud(entities, personalSeeds, true, ['Sanath']);
     expect(shielded[0].name).toBe('Personal Structure');
     expect(shielded[0].note).not.toContain('alice@example.com');
+    expect(shielded[1].name).toBe('Personal Structure');
+    expect(shielded[2].name).toBe('Personal Structure');
+    expect(shielded[3].name).toBe('Personal Structure');
+    expect(shielded[3].note).not.toContain('secret basement elevator floods');
 
     // Even with shield OFF, PII must still be scrubbed!
     const unshielded = sanitizeEntitiesForCloud(entities, personalSeeds, false, ['Sanath']);
     expect(unshielded[0].name).toBe('Childhood House');
     expect(unshielded[0].note).toContain('[redacted-email]');
+
+    const safeReplay = sanitizeReplayBufferForCloud(
+      [
+        {
+          thought: 'Tell Sanath at alice@example.com about Childhood House',
+          branchLabel: 'Childhood House Branch',
+          actionsSummary: ['Spawned Childhood House for 555-867-5309'],
+        },
+      ],
+      personalSeeds,
+      true,
+      ['Sanath']
+    );
+    expect(safeReplay[0].thought).not.toContain('alice@example.com');
+    expect(safeReplay[0].thought).not.toContain('Sanath');
+    expect(safeReplay[0].thought).not.toContain('Childhood House');
+    expect(safeReplay[0].branchLabel).not.toContain('Childhood House');
+    expect(safeReplay[0].actionsSummary[0]).not.toContain('555-867-5309');
   });
 
   test('extractDreamSignProfile ignores assistant rollouts and syncs human seeds to 6D arc', () => {

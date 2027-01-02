@@ -418,6 +418,27 @@ function neutralLabelForCategory(category: DreamEntity['category']): string {
   }
 }
 
+function normalizeEntityNameForSeedMatch(name: string): string {
+  return name
+    .trim()
+    .replace(/\s+\[exit\]$/i, '')
+    .replace(/\s+ii$/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+function textContainsPersonalSeed(text: string, personalSeedNames: Set<string>): boolean {
+  if (!text || personalSeedNames.size === 0) return false;
+  const lower = text.toLowerCase();
+  for (const seed of personalSeedNames) {
+    const trimmed = seed.trim().toLowerCase();
+    if (trimmed.length >= 3 && lower.includes(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function sanitizeEntitiesForCloud(
   entities: DreamEntity[],
   personalSeedNames: Set<string>,
@@ -425,10 +446,13 @@ export function sanitizeEntitiesForCloud(
   flaggedNames: string[] = []
 ): DreamEntity[] {
   return entities.map((ent) => {
-    const lowerName = ent.name.toLowerCase();
+    const normalizedName = normalizeEntityNameForSeedMatch(ent.name);
     const isPersonal =
-      personalSeedNames.has(lowerName) ||
-      /personal seed|neurovault|day residue/i.test(ent.note);
+      personalSeedNames.has(ent.name.toLowerCase()) ||
+      personalSeedNames.has(normalizedName) ||
+      /personal seed|neurovault|day residue/i.test(ent.note) ||
+      textContainsPersonalSeed(ent.name, personalSeedNames) ||
+      textContainsPersonalSeed(ent.note, personalSeedNames);
 
     if (privacyShieldOn && isPersonal) {
       return {
@@ -444,6 +468,43 @@ export function sanitizeEntitiesForCloud(
       note: redactTextForCloud(ent.note, flaggedNames).redacted,
     };
   });
+}
+
+export function sanitizeReplayBufferForCloud<
+  T extends {
+    thought: string;
+    branchLabel: string;
+    actionsSummary: string[];
+    actions?: Array<Record<string, unknown>>;
+  },
+>(
+  replayBuffer: T[],
+  personalSeedNames: Set<string>,
+  privacyShieldOn: boolean,
+  flaggedNames: string[] = []
+): T[] {
+  const effectiveFlagged = privacyShieldOn
+    ? [...new Set([...flaggedNames, ...personalSeedNames])]
+    : flaggedNames;
+
+  const scrub = (raw: string): string => redactTextForCloud(raw, effectiveFlagged).redacted;
+
+  return replayBuffer.map((item) => ({
+    ...item,
+    thought: scrub(item.thought),
+    branchLabel: scrub(item.branchLabel),
+    actionsSummary: item.actionsSummary.map(scrub),
+    ...(Array.isArray(item.actions)
+      ? {
+          actions: item.actions.map((act) => {
+            const copy = { ...act };
+            if (typeof copy.name === 'string') copy.name = scrub(copy.name);
+            if (typeof copy.note === 'string') copy.note = scrub(copy.note);
+            return copy;
+          }),
+        }
+      : {}),
+  }));
 }
 
 // ============================================================================

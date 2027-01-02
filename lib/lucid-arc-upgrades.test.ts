@@ -53,7 +53,7 @@ describe('Task 3: 6D Night Arc Upgrades', () => {
     expect(semiRes.nextState.skill).toBeCloseTo(0.305, 4);
     expect(semiRes.nextState.bridge.caughtAnomalies).toBe(1);
 
-    // Skipped morning path (honest broken return channel; does not penalize anchor)
+    // Skipped morning path (honest broken return channel; does not penalize anchor or inflate report count)
     const skipRes = ingestMorningJournal(semiRes.nextState, {
       text: '',
       lucid: false,
@@ -61,6 +61,7 @@ describe('Task 3: 6D Night Arc Upgrades', () => {
     });
     expect(skipRes.entry.skipped).toBe(true);
     expect(skipRes.nextState.anchor).toBeCloseTo(0.28, 3);
+    expect(skipRes.nextState.bridge.reports).toBe(semiRes.nextState.bridge.reports);
 
     // Classic boolean lucid=true path stays untouched (+0.08 anchor, +0.01*acts skill)
     const fullRes = ingestMorningJournal(createInitialProgression(0.25), {

@@ -52,4 +52,43 @@ describe('Task 5: Overnight Bedside TLR, Sleep-Onset & WBTB/SSILD', () => {
     expect(SSILD_PHASES.length).toBe(3);
     expect(SSILD_PHASES.every((p) => p.durationSec >= 20 && p.instruction.length > 10)).toBe(true);
   });
+
+  test('ScreenWakeLockController releases pending sentinel if release() is called before acquire() resolves', async () => {
+    const { ScreenWakeLockController } = await import('./wake-lock');
+    let releasedCount = 0;
+    const holder: {
+      resolve: ((s: { released: boolean; release: () => Promise<void> }) => void) | null;
+    } = { resolve: null };
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        wakeLock: {
+          request: () =>
+            new Promise((resolve) => {
+              holder.resolve = resolve;
+            }),
+        },
+      },
+    });
+    try {
+      const ctrl = new ScreenWakeLockController();
+      const acqPromise = ctrl.acquire();
+      await ctrl.release();
+      holder.resolve?.({
+        released: false,
+        release: async () => {
+          releasedCount += 1;
+        },
+      });
+      await acqPromise;
+      expect(releasedCount).toBe(1);
+      expect(ctrl.getStatus()).toBe('idle');
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: origNav,
+      });
+    }
+  });
 });

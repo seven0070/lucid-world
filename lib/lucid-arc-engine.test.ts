@@ -91,7 +91,7 @@ test('act success probability follows exact formula and mastery acts can summon 
   const rngGen = createSeededRng(9);
   const base = createInitialProgression(0.85);
   const { vocab, dream } = generateNightDream(base.vocab, 1, rngGen);
-  let state = {
+  let state: import('./lucid-arc-engine').ArcProgressionState = {
     ...base,
     nightNumber: 1,
     skill: 0.95,

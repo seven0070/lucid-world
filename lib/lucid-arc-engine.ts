@@ -1726,7 +1726,7 @@ export function ingestMorningJournal(
   }
 
   const entry: MorningJournalEntry = {
-    id: `jrn-${Date.now()}-${working.bridge.reports + 1}`,
+    id: `jrn-${Date.now()}-${working.bridge.journal.length + 1}`,
     ts: new Date().toISOString(),
     text: text || (skipped ? '(Skipped morning journal)' : '(Morning dream note)'),
     lucid: isFullLucid,
@@ -1748,7 +1748,7 @@ export function ingestMorningJournal(
     skill: nextSkill,
     bridge: {
       ...working.bridge,
-      reports: working.bridge.reports + 1,
+      reports: skipped ? working.bridge.reports : working.bridge.reports + 1,
       lucidReports,
       caughtAnomalies,
       missedAnomalies,

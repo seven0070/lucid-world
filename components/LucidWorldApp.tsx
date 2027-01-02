@@ -99,7 +99,9 @@ import {
   appendLedgerEntry,
   DEFAULT_PRIVACY_SETTINGS,
   extractDreamSignProfile,
+  redactTextForCloud,
   sanitizeEntitiesForCloud,
+  sanitizeReplayBufferForCloud,
   syncDreamSignsToArc,
   type NeuroLedgerEntry,
   type NewLedgerEntryInput,
@@ -219,15 +221,20 @@ export default function LucidWorldApp() {
   const [wakeLockStatus, setWakeLockStatus] = useState<WakeLockStatus>('idle');
   const [bedsideDimMode, setBedsideDimMode] = useState(false);
   const [wbtbSsildActive, setWbtbSsildActive] = useState(false);
-  const [ssildStepIndex, setSsildStepIndex] = useState(0);
-  const [ssildSecondsLeft, setSsildSecondsLeft] = useState(30);
+  const [ssildElapsedSec, setSsildElapsedSec] = useState(0);
   const [showMorningBanner, setShowMorningBanner] = useState(false);
   const [tlrFiredLastNight, setTlrFiredLastNight] = useState(false);
 
   const waveSynthRef = useRef<LucidWaveSynth | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockController | null>(null);
   const nightArmStartRef = useRef<number | null>(null);
+  const armedScheduleRef = useRef<{
+    effectiveFirstCueMin: number;
+    cueIntervalMin: number;
+    cueCount: number;
+  } | null>(null);
   const firedCueCountRef = useRef<number>(0);
+  const ssildCompletedRef = useRef<boolean>(false);
   const lastBedsideTapRef = useRef<number>(0);
 
   const viewportRef = useRef<LucidViewportHandle | null>(null);
@@ -297,7 +304,13 @@ export default function LucidWorldApp() {
 
     // Check if an overnight REM schedule completed while asleep or is still running
     let completedOvernight = false;
-    let resumeArm: { armedAtMs: number; firedCount: number } | null = null;
+    let resumeArm: {
+      armedAtMs: number;
+      firedCount: number;
+      effectiveFirstCueMin: number;
+      cueIntervalMin: number;
+      cueCount: number;
+    } | null = null;
     try {
       const rawArm = window.localStorage.getItem(NIGHT_ARM_STORAGE_KEY);
       if (rawArm) {
@@ -330,6 +343,9 @@ export default function LucidWorldApp() {
               armedAtMs: parsedArm.armedAtMs,
               firedCount:
                 typeof parsedArm.firedCount === 'number' ? parsedArm.firedCount : status.cuesFired,
+              effectiveFirstCueMin: effFirst,
+              cueIntervalMin: interval,
+              cueCount: count,
             };
           }
         }
@@ -364,6 +380,11 @@ export default function LucidWorldApp() {
         setTlrFiredLastNight(true);
       } else if (resumeArm) {
         nightArmStartRef.current = resumeArm.armedAtMs;
+        armedScheduleRef.current = {
+          effectiveFirstCueMin: resumeArm.effectiveFirstCueMin,
+          cueIntervalMin: resumeArm.cueIntervalMin,
+          cueCount: resumeArm.cueCount,
+        };
         firedCueCountRef.current = resumeArm.firedCount;
         setIsNightArmed(true);
       }
@@ -922,6 +943,11 @@ export default function LucidWorldApp() {
     triggerTlrSignalPulse('TLR 40 Hz Reality Cue');
   }, [triggerTlrSignalPulse]);
 
+  const totalSsildSec = useMemo(
+    () => SSILD_PHASES.reduce((sum, p) => sum + p.durationSec, 0) * 4,
+    []
+  );
+
   const armNightSchedulerWithConfig = useCallback(
     (cfg: NightSignalConfig, reasonNote?: string) => {
       const synth = getWaveSynth();
@@ -930,6 +956,11 @@ export default function LucidWorldApp() {
       const nowMs = Date.now();
       const effFirstMin = computeEffectiveFirstCueMin(cfg);
       nightArmStartRef.current = nowMs;
+      armedScheduleRef.current = {
+        effectiveFirstCueMin: effFirstMin,
+        cueIntervalMin: cfg.cueIntervalMin,
+        cueCount: cfg.cueCount,
+      };
       firedCueCountRef.current = 0;
       setIsNightArmed(true);
       setScheduleStatus(
@@ -962,6 +993,7 @@ export default function LucidWorldApp() {
     (reason?: string) => {
       setIsNightArmed(false);
       nightArmStartRef.current = null;
+      armedScheduleRef.current = null;
       firedCueCountRef.current = 0;
       setScheduleStatus(null);
       waveSynthRef.current?.stopNightKeepAlive();
@@ -1001,60 +1033,67 @@ export default function LucidWorldApp() {
     void getWakeLock().acquire();
     setActiveDrawer(null);
     setBedsideDimMode(false);
-    setSsildStepIndex(0);
-    setSsildSecondsLeft(SSILD_PHASES[0]?.durationSec ?? 30);
+    ssildCompletedRef.current = false;
+    setSsildElapsedSec(0);
     setWbtbSsildActive(true);
     appendEvent('reality_check', 'Started WBTB + SSILD 4-cycle sensory loop.');
   }, [getWaveSynth, getWakeLock, appendEvent]);
 
-  const completeWbtbSsildAndArm = useCallback(() => {
+  const handleCancelWbtbSsild = useCallback(() => {
     setWbtbSsildActive(false);
-    const nextCfg: NightSignalConfig = {
+    if (!isNightArmed) {
+      void wakeLockRef.current?.release();
+    }
+  }, [isNightArmed]);
+
+  const completeWbtbSsildAndArm = useCallback(() => {
+    if (ssildCompletedRef.current) return;
+    ssildCompletedRef.current = true;
+    setWbtbSsildActive(false);
+    // Arm a one-off +30m WBTB schedule WITHOUT overwriting the user's saved default bedtime waveConfig
+    const wbtbScheduleCfg: NightSignalConfig = {
       ...waveConfig,
       firstCueDelayMin: 30,
       sleepOnsetDelayMin: 0,
     };
-    setWaveConfig(nextCfg);
     armNightSchedulerWithConfig(
-      nextCfg,
+      wbtbScheduleCfg,
       'WBTB + SSILD complete — armed TLR REM cue for +30 min in Bedside Dim Mode.'
     );
     setBedsideDimMode(true);
   }, [waveConfig, armNightSchedulerWithConfig]);
 
-  // Live 1-second timer for WBTB + SSILD 4-cycle x 3-sense guided routine (12 steps total)
+  // Live 1-second pure counter for WBTB + SSILD 4-cycle x 3-sense guided routine (StrictMode-safe)
   useEffect(() => {
     if (!wbtbSsildActive) return;
-    const totalSteps = SSILD_PHASES.length * 4;
     const timer = window.setInterval(() => {
-      setSsildSecondsLeft((prev) => {
-        if (prev > 1) return prev - 1;
-        setSsildStepIndex((step) => {
-          const nextStep = step + 1;
-          if (nextStep >= totalSteps) {
-            queueMicrotask(() => completeWbtbSsildAndArm());
-            return step;
-          }
-          return nextStep;
-        });
-        return SSILD_PHASES[0]?.durationSec ?? 30;
-      });
+      setSsildElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [wbtbSsildActive, completeWbtbSsildAndArm]);
+  }, [wbtbSsildActive]);
+
+  useEffect(() => {
+    if (wbtbSsildActive && ssildElapsedSec >= totalSsildSec) {
+      completeWbtbSsildAndArm();
+    }
+  }, [wbtbSsildActive, ssildElapsedSec, totalSsildSec, completeWbtbSsildAndArm]);
 
   // Live 1-second wall-clock tick for Night REM-window TLR signal scheduler
   useEffect(() => {
     if (!isNightArmed) return;
-    const effFirstMin = computeEffectiveFirstCueMin(waveConfig);
     const timer = window.setInterval(() => {
       if (!nightArmStartRef.current) return;
+      const sched = armedScheduleRef.current ?? {
+        effectiveFirstCueMin: computeEffectiveFirstCueMin(waveConfig),
+        cueIntervalMin: waveConfig.cueIntervalMin,
+        cueCount: waveConfig.cueCount,
+      };
       const elapsedSec = (Date.now() - nightArmStartRef.current) / 1000;
       const status = evaluateCueSchedule(
         elapsedSec,
-        effFirstMin,
-        waveConfig.cueIntervalMin,
-        waveConfig.cueCount
+        sched.effectiveFirstCueMin,
+        sched.cueIntervalMin,
+        sched.cueCount
       );
       setScheduleStatus(status);
 
@@ -1068,9 +1107,9 @@ export default function LucidWorldApp() {
             JSON.stringify({
               armedAtMs: nightArmStartRef.current,
               firedCount: status.cuesFired,
-              effectiveFirstCueMin: effFirstMin,
-              cueIntervalMin: waveConfig.cueIntervalMin,
-              cueCount: waveConfig.cueCount,
+              effectiveFirstCueMin: sched.effectiveFirstCueMin,
+              cueIntervalMin: sched.cueIntervalMin,
+              cueCount: sched.cueCount,
             })
           );
         } catch {
@@ -1436,6 +1475,7 @@ export default function LucidWorldApp() {
       if (sub.tlrOutcome) {
         const { nextConfig, summary } = tuneTlrFromOutcome(waveConfig, sub.tlrOutcome);
         setWaveConfig(nextConfig);
+        setTlrFiredLastNight(false);
         appendEvent('physics', summary);
       }
       setShowMorningBanner(false);
@@ -1466,19 +1506,26 @@ export default function LucidWorldApp() {
   const handleImportVaultEntries = useCallback(
     (drafts: NewLedgerEntryInput[], verifiedChain: NeuroLedgerEntry[] | null) => {
       let nextChain: NeuroLedgerEntry[];
+      let addedCount = 0;
       if (verifiedChain && ledger.length === 0) {
         nextChain = verifiedChain;
+        addedCount = verifiedChain.length;
       } else {
+        const existingIds = new Set(ledger.map((e) => e.id));
         nextChain = ledger;
         for (const d of drafts) {
-          nextChain = appendLedgerEntry(nextChain, d).chain;
+          if (d.id && existingIds.has(d.id)) continue;
+          const res = appendLedgerEntry(nextChain, d);
+          nextChain = res.chain;
+          existingIds.add(res.entry.id);
+          addedCount += 1;
         }
       }
       setLedger(nextChain);
       setArcState((prev) => syncDreamSignsToArc(prev, nextChain, 10));
       appendEvent(
         'creation',
-        `Imported ${drafts.length} memory entry(s) into NeuroVault SHA-256 ledger.`
+        `Imported ${addedCount} new memory entry(s) into NeuroVault SHA-256 ledger.`
       );
     },
     [ledger, appendEvent]
@@ -1625,6 +1672,16 @@ export default function LucidWorldApp() {
     [personalSeedNames, privacy.localOnlyPrivacyShield, privacy.flaggedNames]
   );
 
+  const scrubCloudText = useCallback(
+    (text: string): string => {
+      const effectiveFlagged = privacy.localOnlyPrivacyShield
+        ? [...new Set([...privacy.flaggedNames, ...personalSeedNames])]
+        : privacy.flaggedNames;
+      return redactTextForCloud(text, effectiveFlagged).redacted;
+    },
+    [privacy.localOnlyPrivacyShield, privacy.flaggedNames, personalSeedNames]
+  );
+
   const handleImagineGeminiBranches = useCallback(async () => {
     if (isImagining) return;
     setIsImagining(true);
@@ -1634,8 +1691,8 @@ export default function LucidWorldApp() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          persona: agentPersona,
-          intention: agentIntention,
+          persona: scrubCloudText(agentPersona),
+          intention: scrubCloudText(agentIntention),
           horizonSteps: imaginationHorizon,
           worldState: getSanitizedWorldState(worldStateRef.current),
         }),
@@ -1651,7 +1708,7 @@ export default function LucidWorldApp() {
     } finally {
       setIsImagining(false);
     }
-  }, [isImagining, agentPersona, agentIntention, imaginationHorizon, getSanitizedWorldState]);
+  }, [isImagining, agentPersona, agentIntention, imaginationHorizon, getSanitizedWorldState, scrubCloudText]);
 
   const handleManifestBranch = useCallback(
     (branch: EvaluatedDreamerBranch) => {
@@ -1684,7 +1741,7 @@ export default function LucidWorldApp() {
   );
 
   const handleRunDreamCycle = useCallback(
-    async (personaInput: string, intentionInput: string) => {
+    async (personaInput: string, intentionInput: string, isAutonomous = false) => {
       if (agentBusyRef.current) return;
       agentBusyRef.current = true;
       setIsAgentDreaming(true);
@@ -1696,8 +1753,8 @@ export default function LucidWorldApp() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            persona: personaInput,
-            intention: intentionInput,
+            persona: scrubCloudText(personaInput),
+            intention: scrubCloudText(intentionInput),
             cycleNumber: cycleCountRef.current,
             worldState: getSanitizedWorldState(worldStateRef.current),
           }),
@@ -1725,7 +1782,7 @@ export default function LucidWorldApp() {
           actionsSummary: summary,
         };
         setThoughtStream((prev) => [entry, ...prev.slice(0, 29)]);
-        if (!autonomousLoop) {
+        if (!isAutonomous) {
           appendToLedger({
             speaker_role: 'assistant',
             source: 'gemini_dream_cycle',
@@ -1743,7 +1800,7 @@ export default function LucidWorldApp() {
         setIsAgentDreaming(false);
       }
     },
-    [applyIncomingAgentActions, getSanitizedWorldState, autonomousLoop, appendToLedger]
+    [applyIncomingAgentActions, getSanitizedWorldState, scrubCloudText, appendToLedger]
   );
 
   // Autonomous Lucid Dream Loop: periodically perceives & expands the 3D world
@@ -1751,21 +1808,19 @@ export default function LucidWorldApp() {
     if (!autonomousLoop) return;
     const timer = window.setInterval(() => {
       if (!agentBusyRef.current) {
-        void handleRunDreamCycle(agentPersona, agentIntention);
+        void handleRunDreamCycle(agentPersona, agentIntention, true);
       }
     }, 12000);
     return () => window.clearInterval(timer);
   }, [autonomousLoop, agentPersona, agentIntention, handleRunDreamCycle]);
 
   const handleToggleAutonomousLoop = useCallback(() => {
-    setAutonomousLoop((prev) => {
-      const next = !prev;
-      if (next && !agentBusyRef.current) {
-        void handleRunDreamCycle(agentPersona, agentIntention);
-      }
-      return next;
-    });
-  }, [agentPersona, agentIntention, handleRunDreamCycle]);
+    const next = !autonomousLoop;
+    setAutonomousLoop(next);
+    if (next && !agentBusyRef.current) {
+      void handleRunDreamCycle(agentPersona, agentIntention, true);
+    }
+  }, [autonomousLoop, agentPersona, agentIntention, handleRunDreamCycle]);
 
   const handleStartBridge = useCallback(async () => {
     setBridgeLoading(true);
@@ -1831,12 +1886,20 @@ export default function LucidWorldApp() {
     }
   }, [bridgeSession]);
 
-  // Sync live sanitized world snapshot + Dreamer replay buffer to active bridge session
+  // Sync live sanitized world snapshot + sanitized Dreamer replay buffer to active bridge session
   useEffect(() => {
     if (!bridgeSession) return;
     const controller = new AbortController();
     const safeEntities = sanitizeEntitiesForCloud(
       entities,
+      personalSeedNames,
+      privacy.localOnlyPrivacyShield,
+      privacy.flaggedNames
+    );
+    const safeReplayBuffer = sanitizeReplayBufferForCloud(
+      replayBuffer as unknown as Array<
+        EpisodeTransition & { actions?: Array<Record<string, unknown>> }
+      >,
       personalSeedNames,
       privacy.localOnlyPrivacyShield,
       privacy.flaggedNames
@@ -1851,7 +1914,7 @@ export default function LucidWorldApp() {
         sessionId: bridgeSession.sessionId,
         role: 'viewport_sync',
         worldState: { entities: safeEntities, environment, physics, lucidityScore },
-        replayBuffer,
+        replayBuffer: safeReplayBuffer,
       }),
       signal: controller.signal,
     }).catch(() => {
@@ -1972,8 +2035,10 @@ export default function LucidWorldApp() {
     if (blindRehearsal && dream && dream.phase === 'dream_walk') {
       const curr = dream.places[dream.currentPlaceIndex];
       if (curr?.isAnomaly) {
-        setBlindFeedback(`Caught anomaly leak at ${curr.name}: ${curr.anomalyDescription ?? 'dream glitch'}`);
         handleResolveRehearsalAnomaly(true);
+        setBlindFeedback(
+          `Caught anomaly leak at ${curr.name}: ${curr.anomalyDescription ?? 'dream glitch'}`
+        );
       } else {
         setBlindFeedback('No anomaly leak at this ring node — walk on and watch closely.');
         appendEvent('reality_check', 'Blind reality check: no anomaly leak at current ring node.');
@@ -1982,6 +2047,16 @@ export default function LucidWorldApp() {
     }
     setActiveDrawer('reality');
   }, [blindRehearsal, arcState.activeDream, handleResolveRehearsalAnomaly, appendEvent]);
+
+  const handleGroundTeleport = useCallback(
+    (pos: Vec3) => {
+      appendEvent(
+        'creation',
+        `Glided to coordinates (${pos.x.toFixed(0)}, ${pos.z.toFixed(0)}).`
+      );
+    },
+    [appendEvent]
+  );
 
   const atmoMeta = ATMOSPHERE_META[environment.atmosphere];
   const isBlankState =
@@ -2001,12 +2076,7 @@ export default function LucidWorldApp() {
         dreamInstability={currentDreamInstability}
         activeAnomaly={activeAnomaly}
         onSelectEntity={handleSelectEntity}
-        onGroundTeleport={(pos) =>
-          appendEvent(
-            'creation',
-            `Glided to coordinates (${pos.x.toFixed(0)}, ${pos.z.toFixed(0)}).`
-          )
-        }
+        onGroundTeleport={handleGroundTeleport}
         viewportRef={viewportRef}
       />
 
@@ -2622,16 +2692,30 @@ export default function LucidWorldApp() {
           className="fixed inset-0 z-50 bg-[#080202] text-[#c77063] flex flex-col items-center justify-center p-6"
         >
           {(() => {
-            const cycleNum = Math.floor(ssildStepIndex / SSILD_PHASES.length) + 1;
-            const phase = SSILD_PHASES[ssildStepIndex % SSILD_PHASES.length] ?? SSILD_PHASES[0];
+            const cycleDur = SSILD_PHASES.reduce((sum, p) => sum + p.durationSec, 0);
             const totalSteps = SSILD_PHASES.length * 4;
+            const clampedElapsed = Math.max(0, Math.min(totalSsildSec - 1, ssildElapsedSec));
+            const cycleIdx = Math.min(3, Math.floor(clampedElapsed / cycleDur));
+            let remInCycle = clampedElapsed - cycleIdx * cycleDur;
+            let phaseIdx = 0;
+            while (
+              phaseIdx < SSILD_PHASES.length - 1 &&
+              remInCycle >= SSILD_PHASES[phaseIdx].durationSec
+            ) {
+              remInCycle -= SSILD_PHASES[phaseIdx].durationSec;
+              phaseIdx += 1;
+            }
+            const phase = SSILD_PHASES[phaseIdx] ?? SSILD_PHASES[0];
+            const stepIdx = cycleIdx * SSILD_PHASES.length + phaseIdx;
+            const secondsLeft = Math.max(1, phase.durationSec - remInCycle);
+            const nextPhaseElapsed = clampedElapsed + secondsLeft;
             return (
               <div className="w-full max-w-md rounded-2xl bg-[#120606] border border-[#59231d] p-6 text-center space-y-5">
                 <div className="text-[11px] font-mono uppercase tracking-[0.18em] text-[#9c4c42]">
-                  WBTB + SSILD · Cycle {cycleNum}/4 · Step {ssildStepIndex + 1}/{totalSteps}
+                  WBTB + SSILD · Cycle {cycleIdx + 1}/4 · Step {stepIdx + 1}/{totalSteps}
                 </div>
                 <div className="text-4xl font-mono tabular-nums text-[#e08b7e]">
-                  {ssildSecondsLeft}s
+                  {secondsLeft}s
                 </div>
                 <div className="space-y-2">
                   <h2 className="font-display text-xl text-[#f0b4aa]">{phase.label}</h2>
@@ -2644,12 +2728,10 @@ export default function LucidWorldApp() {
                   <button
                     type="button"
                     onClick={() => {
-                      const nextStep = ssildStepIndex + 1;
-                      if (nextStep >= totalSteps) {
+                      if (nextPhaseElapsed >= totalSsildSec) {
                         completeWbtbSsildAndArm();
                       } else {
-                        setSsildStepIndex(nextStep);
-                        setSsildSecondsLeft(SSILD_PHASES[nextStep % SSILD_PHASES.length]?.durationSec ?? 30);
+                        setSsildElapsedSec(nextPhaseElapsed);
                       }
                     }}
                     className="px-3.5 py-1.5 rounded-lg bg-[#2a100d] hover:bg-[#3a1612] border border-[#73322a] text-xs text-[#f0b4aa]"
@@ -2665,8 +2747,8 @@ export default function LucidWorldApp() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWbtbSsildActive(false)}
-                    className="px-3 py-1.5 rounded-lg border border-[#471c17] text-xs text-[#9c4c42] hover:text-[#e08b7e]"
+                    onClick={handleCancelWbtbSsild}
+                    className="px-3.5 py-1.5 rounded-lg border border-[#471c17] text-xs text-[#9c4c42] hover:text-[#e08b7e]"
                   >
                     Cancel
                   </button>

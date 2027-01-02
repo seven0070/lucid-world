@@ -123,19 +123,18 @@ export default function LucidViewport({
   useEffect(() => {
     physicsRef.current = physics;
     modeRef.current = explorationMode;
-    instabilityRef.current = dreamInstability;
-    anomalyRef.current = activeAnomaly;
     onSelectRef.current = onSelectEntity;
     onTeleportRef.current = onGroundTeleport;
-    syncSceneRef.current?.();
-  }, [physics, explorationMode, dreamInstability, activeAnomaly, onSelectEntity, onGroundTeleport]);
+  }, [physics, explorationMode, onSelectEntity, onGroundTeleport]);
 
   useEffect(() => {
     entitiesRef.current = entities;
     envRef.current = environment;
     selectedIdRef.current = selectedEntityId;
+    instabilityRef.current = dreamInstability;
+    anomalyRef.current = activeAnomaly;
     syncSceneRef.current?.();
-  }, [entities, environment, selectedEntityId]);
+  }, [entities, environment, selectedEntityId, dreamInstability, activeAnomaly]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -392,13 +391,19 @@ export default function LucidViewport({
 
     let plaqueLookState: LookAwayTrackerState = { wasLooking: false, hasSeenOnce: false, mutationIndex: 0 };
     let plaqueSignature = '';
+    let activeAnomalySig = '';
     let peripheralWasAway = false;
     let currentRollZ = 0;
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotionMq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = Boolean(reducedMotionMq?.matches);
+    const onReducedMotionChange = () => {
+      prefersReducedMotion = Boolean(reducedMotionMq?.matches);
+    };
+    reducedMotionMq?.addEventListener?.('change', onReducedMotionChange);
 
     const drawPlaqueText = (line: string, mutationCount: number) => {
       if (!plaqueCtx) return;
@@ -464,18 +469,24 @@ export default function LucidViewport({
         (isSubmerged ? 0.036 : atmo.fogDensity) * instFx.fogMultiplier
       );
 
-      // Sync floating Dream Sign Plaque for active text_mutate anomalies
+      // Sync floating Dream Sign Plaque & reset peripheral state when activeAnomaly changes
       const anom = anomalyRef.current;
+      const nextAnomSig = anom ? `${anom.placeName}|${anom.description}|${anom.seed}` : '';
+      if (nextAnomSig !== activeAnomalySig) {
+        activeAnomalySig = nextAnomSig;
+        peripheralWasAway = false;
+      }
       if (anom && anom.effect === 'text_mutate') {
-        const nextSig = `${anom.placeName}|${anom.description}|${anom.seed}`;
-        if (nextSig !== plaqueSignature) {
-          plaqueSignature = nextSig;
+        if (nextAnomSig !== plaqueSignature) {
+          plaqueSignature = nextAnomSig;
           plaqueLookState = { wasLooking: false, hasSeenOnce: false, mutationIndex: 0 };
           const variants = getPlaqueVariants(anom.placeName, anom.description);
           drawPlaqueText(variants[0], 0);
         }
-        const floorY = groundHeightAt(anom.position.x, anom.position.z, env.terrain);
-        plaqueMesh.position.set(anom.position.x, floorY + 3.4, anom.position.z);
+        const plaqueX = anom.position.x + 2.6;
+        const plaqueZ = anom.position.z + 1.8;
+        const floorY = groundHeightAt(plaqueX, plaqueZ, env.terrain);
+        plaqueMesh.position.set(plaqueX, floorY + 3.0, plaqueZ);
         plaqueMesh.visible = true;
       } else {
         plaqueMesh.visible = false;
@@ -1070,6 +1081,7 @@ export default function LucidViewport({
       domEl.removeEventListener('wheel', onWheel);
       domEl.removeEventListener('webglcontextlost', onContextLost);
       domEl.removeEventListener('webglcontextrestored', onContextRestored);
+      reducedMotionMq?.removeEventListener?.('change', onReducedMotionChange);
 
       for (const rec of entityRecords.values()) {
         disposeObject3D(rec.group);

@@ -63,6 +63,10 @@ export class ScreenWakeLockController {
   }
 
   private async requestSentinel(): Promise<WakeLockStatus> {
+    if (this.sentinel && !this.sentinel.released) {
+      this.setStatus('active');
+      return this.status;
+    }
     const nav = navigator as unknown as NavigatorWithWakeLock;
     if (!nav.wakeLock) {
       this.setStatus('unsupported');
@@ -70,6 +74,14 @@ export class ScreenWakeLockController {
     }
     try {
       const sentinel = await nav.wakeLock.request('screen');
+      if (!this.wanted) {
+        try {
+          await sentinel.release();
+        } catch {
+          // ignore release error
+        }
+        return this.status;
+      }
       this.sentinel = sentinel;
       sentinel.addEventListener?.('release', () => {
         if (!this.wanted) {
@@ -78,7 +90,9 @@ export class ScreenWakeLockController {
       });
       this.setStatus('active');
     } catch {
-      this.setStatus('denied');
+      if (this.wanted) {
+        this.setStatus('denied');
+      }
     }
     return this.status;
   }
