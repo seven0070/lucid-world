@@ -1,0 +1,41 @@
+{
+  "protocol_suite": "quantum_link_inverted",
+  "honest_label": "Exact complex-amplitude statevector simulation of the inverted 5D -> 4D doorway and full 4D -> 5D -> 4D round trip. Structural analogy only.",
+  "observed_first_entanglement": {
+    "ladder_role": "5D measures first, 4D second (link symmetry verification)",
+    "shots_per_basis": 1000,
+    "z_basis_same_outcome_pct": 100.0,
+    "x_basis_same_outcome_pct": 100.0,
+    "observer_marginal_p1_given_observed_z": 0.515,
+    "observer_marginal_p1_given_observed_x": 0.516,
+    "link_is_symmetric": true
+  },
+  "inverted_teleportation_wake": {
+    "ladder_role": "5D observed -> 4D observer (waking; classical channel = morning journal)",
+    "trials": 400,
+    "avg_fidelity_with_memory_bridge": 1.0,
+    "avg_fidelity_without_memory_bridge": 0.5147
+  },
+  "round_trip_sleep_dream_wake": {
+    "ladder_role": "4D -> 5D -> 4D round trip (anchor in + memory bridge out)",
+    "trials": 400,
+    "fidelity_both_channels_open": 1.0,
+    "fidelity_return_channel_broken": 0.4933,
+    "fidelity_entry_channel_broken": 0.5015
+  },
+  "observed_measures_observer_qkd": {
+    "ladder_role": "5D dream looks back and measures 4D observer (symmetric disturbance)",
+    "photons_per_run": 1000,
+    "unwatched": {
+      "sifted_bits": 486,
+      "errors": 0,
+      "error_rate_pct": 0.0
+    },
+    "observed_measures_observer": {
+      "sifted_bits": 483,
+      "errors": 114,
+      "error_rate_pct": 23.6
+    },
+    "theoretical_watched_error_pct": 25.0
+  }
+}

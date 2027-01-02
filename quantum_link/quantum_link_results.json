@@ -1,0 +1,41 @@
+{
+  "protocol_suite": "quantum_link_forward",
+  "honest_label": "Exact complex-amplitude quantum statevector simulation. Structural analogy for observer (4D) <-> observed (5D) and 7D co-authorship; not a claim that biological brains physically run quantum teleportation.",
+  "entanglement": {
+    "ladder_role": "4D <-> 5D link itself (anchor + gaze)",
+    "shots_per_basis": 1000,
+    "z_basis_same_outcome_pct": 100.0,
+    "x_basis_same_outcome_pct": 100.0,
+    "observed_marginal_p1_given_observer_z": 0.503,
+    "observed_marginal_p1_given_observer_x": 0.485,
+    "no_signaling_holds": true
+  },
+  "teleportation_enter_dream": {
+    "ladder_role": "4D observer -> 5D observed (entering the dream; classical channel = anchor)",
+    "trials": 400,
+    "avg_fidelity_with_classical_anchor": 1.0,
+    "avg_fidelity_without_classical_anchor": 0.5073
+  },
+  "entanglement_swapping_7d": {
+    "ladder_role": "7D co-authorship (A~~~M and M~~~B -> A~~~~~~~B; shared dream)",
+    "shots_per_basis": 500,
+    "end_to_end_z_same_outcome_pct": 100.0,
+    "end_to_end_x_same_outcome_pct": 100.0
+  },
+  "qkd_reality_check": {
+    "ladder_role": "4D reality check inspecting 5D dream (disturbance = detection = lucidity)",
+    "photons_per_run": 1000,
+    "unwatched": {
+      "sifted_bits": 514,
+      "errors": 0,
+      "error_rate_pct": 0.0
+    },
+    "watched_reality_check": {
+      "sifted_bits": 516,
+      "errors": 125,
+      "error_rate_pct": 24.22
+    },
+    "theoretical_watched_error_pct": 25.0,
+    "generator_detected": true
+  }
+}
