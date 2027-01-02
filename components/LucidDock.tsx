@@ -13,14 +13,17 @@ import {
   Copy,
   Layers,
   MapPin,
+  MessageCircle,
   Moon,
   Plus,
   RotateCw,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
   Wand2,
 } from 'lucide-react';
+import type { CharacterPromptId } from '@/lib/perceptual-anomalies';
 import type {
   AtmospherePreset,
   DockTab,
@@ -68,6 +71,7 @@ interface LucidDockProps {
   ) => void;
   onDuplicateEntity: (entity: DreamEntity) => void;
   onRemoveEntity: (id: string) => void;
+  onAskCharacter?: (entity: DreamEntity, promptId: CharacterPromptId) => string;
 }
 
 export default function LucidDock({
@@ -92,10 +96,15 @@ export default function LucidDock({
   onUpdateSelectedEntity,
   onDuplicateEntity,
   onRemoveEntity,
+  onAskCharacter,
 }: LucidDockProps) {
   const [conjureFilter, setConjureFilter] = useState<
     'all' | 'structure' | 'nature' | 'character' | 'biome'
   >('all');
+  const [characterReply, setCharacterReply] = useState<{
+    entityId: string;
+    text: string;
+  } | null>(null);
 
   const filteredCatalog =
     conjureFilter === 'all'
@@ -188,6 +197,14 @@ export default function LucidDock({
             >
               <Moon className="w-3.5 h-3.5 text-[#d99b38]" />
               <span>6D Night Arc</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenDrawer('vault_lifeos')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#d6dce8] hover:text-white hover:bg-white/10 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#9de3c8]" />
+              <span>Vault &amp; LifeOS</span>
             </button>
             <button
               type="button"
@@ -535,87 +552,126 @@ export default function LucidDock({
           )}
 
           {activeTab === 'inspect' && (
-            <div>
+            <div className="space-y-2.5">
               {selectedEntity ? (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <span className="text-xs font-semibold text-white">
-                      {selectedEntity.name}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {(Object.keys(MATERIAL_FINISH_META) as MaterialFinish[]).map(
-                        (finishKey) => (
-                          <button
-                            key={finishKey}
-                            type="button"
-                            onClick={() =>
-                              onUpdateSelectedEntity(selectedEntity.id, {
-                                finish: finishKey,
-                              })
-                            }
-                            className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
-                              selectedEntity.finish === finishKey
-                                ? 'bg-[#d99b38] text-[#111318] font-semibold'
-                                : 'bg-white/8 text-[#cbd2df] hover:text-white'
-                            }`}
-                          >
-                            {MATERIAL_FINISH_META[finishKey].label}
-                          </button>
-                        )
-                      )}
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="text-xs font-semibold text-white">
+                        {selectedEntity.name}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {(Object.keys(MATERIAL_FINISH_META) as MaterialFinish[]).map(
+                          (finishKey) => (
+                            <button
+                              key={finishKey}
+                              type="button"
+                              onClick={() =>
+                                onUpdateSelectedEntity(selectedEntity.id, {
+                                  finish: finishKey,
+                                })
+                              }
+                              className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
+                                selectedEntity.finish === finishKey
+                                  ? 'bg-[#d99b38] text-[#111318] font-semibold'
+                                  : 'bg-white/8 text-[#cbd2df] hover:text-white'
+                              }`}
+                            >
+                              {MATERIAL_FINISH_META[finishKey].label}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#b7c0d1]">
+                        <span>Scale</span>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={2.2}
+                          step={0.1}
+                          value={selectedEntity.scale}
+                          onChange={(e) =>
+                            onUpdateSelectedEntity(selectedEntity.id, {
+                              scale: parseFloat(e.target.value),
+                            })
+                          }
+                          className="w-20 accent-[#d99b38]"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSelectedEntity(selectedEntity.id, {
+                            rotationY: selectedEntity.rotationY + Math.PI / 4,
+                          })
+                        }
+                        aria-label={`Rotate ${selectedEntity.name}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/16 text-xs text-white"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                        <span>Rotate</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDuplicateEntity(selectedEntity)}
+                        aria-label={`Duplicate ${selectedEntity.name}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/16 text-xs text-white"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Clone</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveEntity(selectedEntity.id)}
+                        aria-label={`Dissolve ${selectedEntity.name}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3c1e23] hover:bg-[#52272f] text-xs text-[#f8b4ba]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Dissolve</span>
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <label className="inline-flex items-center gap-2 text-xs text-[#b7c0d1]">
-                      <span>Scale</span>
-                      <input
-                        type="range"
-                        min={0.5}
-                        max={2.2}
-                        step={0.1}
-                        value={selectedEntity.scale}
-                        onChange={(e) =>
-                          onUpdateSelectedEntity(selectedEntity.id, {
-                            scale: parseFloat(e.target.value),
-                          })
-                        }
-                        className="w-20 accent-[#d99b38]"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSelectedEntity(selectedEntity.id, {
-                          rotationY: selectedEntity.rotationY + Math.PI / 4,
-                        })
-                      }
-                      aria-label={`Rotate ${selectedEntity.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/16 text-xs text-white"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" />
-                      <span>Rotate</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDuplicateEntity(selectedEntity)}
-                      aria-label={`Duplicate ${selectedEntity.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/16 text-xs text-white"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Clone</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveEntity(selectedEntity.id)}
-                      aria-label={`Dissolve ${selectedEntity.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3c1e23] hover:bg-[#52272f] text-xs text-[#f8b4ba]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Dissolve</span>
-                    </button>
-                  </div>
-                </div>
+                  {selectedEntity.isCharacter && onAskCharacter && (
+                    <div className="rounded-lg bg-[#171c28] border border-white/10 px-3 py-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#e6b35a]">
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Ask Dream Character ({selectedEntity.name})</span>
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(
+                            [
+                              { id: 'are_we_dreaming', label: 'Are we dreaming?' },
+                              { id: 'place_meaning', label: 'What does this place mean?' },
+                              { id: 'dream_sign', label: "Show tonight's dream sign" },
+                            ] as const
+                          ).map((prompt) => (
+                            <button
+                              key={prompt.id}
+                              type="button"
+                              onClick={() => {
+                                const reply = onAskCharacter(selectedEntity, prompt.id);
+                                setCharacterReply({ entityId: selectedEntity.id, text: reply });
+                              }}
+                              className="px-2 py-0.5 rounded bg-white/8 hover:bg-white/16 border border-white/10 text-[11px] text-[#dce2ee] hover:text-white transition-colors"
+                            >
+                              {prompt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {characterReply && characterReply.entityId === selectedEntity.id && (
+                        <p className="text-xs text-[#cfd6e3] leading-snug pt-0.5">
+                          {characterReply.text}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : entities.length === 0 ? (
                 <p className="text-xs text-[#9ca5b7]">
                   The canvas is completely blank. Conjure an object first, then click it in 3D space to transform its material, scale, or rotation.

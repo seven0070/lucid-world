@@ -32,6 +32,7 @@ import type {
   NightSignalConfig,
   WavePresetId,
 } from '@/lib/lucid-wave-engine';
+import type { WakeLockStatus } from '@/lib/wake-lock';
 import {
   computeActSuccessProbability,
   findSeedEmotion,
@@ -67,11 +68,14 @@ interface LucidArcDrawerProps {
   isNightArmed: boolean;
   scheduleStatus: CueScheduleStatus | null;
   lastCueFiredAt: string | null;
+  wakeLockStatus?: WakeLockStatus;
   onUpdateWaveConfig: (patch: Partial<NightSignalConfig>) => void;
   onSelectWavePreset: (presetId: WavePresetId) => void;
   onToggleWave: () => void;
   onTestTlrCue: () => void;
   onToggleNightArm: () => void;
+  onEnterBedsideMode?: () => void;
+  onStartWbtbSsild?: () => void;
 }
 
 type ArcTab = 'evening' | 'waves' | 'journal' | 'vocab' | 'report';
@@ -123,11 +127,14 @@ export default function LucidArcDrawer({
   isNightArmed,
   scheduleStatus,
   lastCueFiredAt,
+  wakeLockStatus = 'idle',
   onUpdateWaveConfig,
   onSelectWavePreset,
   onToggleWave,
   onTestTlrCue,
   onToggleNightArm,
+  onEnterBedsideMode,
+  onStartWbtbSsild,
 }: LucidArcDrawerProps) {
   const [tab, setTab] = useState<ArcTab>('evening');
   const [vocabFilter, setVocabFilter] = useState<VocabKind | 'all'>('all');
@@ -739,11 +746,14 @@ export default function LucidArcDrawer({
               isNightArmed={isNightArmed}
               scheduleStatus={scheduleStatus}
               lastCueFiredAt={lastCueFiredAt}
+              wakeLockStatus={wakeLockStatus}
               onUpdateConfig={onUpdateWaveConfig}
               onSelectPreset={onSelectWavePreset}
               onToggleWave={onToggleWave}
               onTestTlrCue={onTestTlrCue}
               onToggleNightArm={onToggleNightArm}
+              onEnterBedsideMode={onEnterBedsideMode}
+              onStartWbtbSsild={onStartWbtbSsild}
             />
           )}
 
