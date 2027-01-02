@@ -11,6 +11,9 @@ export class LucidWaveSynth {
   private leftOsc: OscillatorNode | null = null;
   private rightOsc: OscillatorNode | null = null;
   private masterGain: GainNode | null = null;
+  private filterNode: BiquadFilterNode | null = null;
+  private keepAliveOsc: OscillatorNode | null = null;
+  private keepAliveGain: GainNode | null = null;
   private isPlaying = false;
 
   private ensureContext(): AudioContext | null {
@@ -38,10 +41,15 @@ export class LucidWaveSynth {
     const safeVol = clampVolume(volume);
     const now = ctx.currentTime;
 
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2400, now);
+    filter.connect(ctx.destination);
+
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.0001, now);
     master.gain.exponentialRampToValueAtTime(safeVol, now + 1.2);
-    master.connect(ctx.destination);
+    master.connect(filter);
 
     const leftOsc = ctx.createOscillator();
     const rightOsc = ctx.createOscillator();
@@ -68,8 +76,52 @@ export class LucidWaveSynth {
     this.leftOsc = leftOsc;
     this.rightOsc = rightOsc;
     this.masterGain = master;
+    this.filterNode = filter;
     this.isPlaying = true;
     return true;
+  }
+
+  public setInstabilityFilter(instability: number): void {
+    if (!this.ctx || !this.filterNode) return;
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(instability) ? instability : 0));
+    const targetHz = Math.max(420, 2400 - clamped * 1950);
+    this.filterNode.frequency.setTargetAtTime(targetHz, this.ctx.currentTime, 0.2);
+  }
+
+  /**
+   * Keeps the browser AudioContext warm across multi-hour REM sleep delays using an
+   * inaudible 0.00001 gain sine wave so overnight TLR cues fire reliably without startling.
+   */
+  public startNightKeepAlive(): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    if (this.keepAliveOsc) return true;
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(40, ctx.currentTime);
+      gain.gain.setValueAtTime(0.00001, ctx.currentTime);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      this.keepAliveOsc = osc;
+      this.keepAliveGain = gain;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public stopNightKeepAlive(): void {
+    try {
+      this.keepAliveOsc?.stop();
+      this.keepAliveOsc?.disconnect();
+      this.keepAliveGain?.disconnect();
+    } catch {
+      // ignore already stopped
+    }
+    this.keepAliveOsc = null;
+    this.keepAliveGain = null;
   }
 
   public updateWave(baseHz: number, beatHz: number, volume: number): void {
@@ -100,9 +152,11 @@ export class LucidWaveSynth {
     }
     const l = this.leftOsc;
     const r = this.rightOsc;
+    const f = this.filterNode;
     this.leftOsc = null;
     this.rightOsc = null;
     this.masterGain = null;
+    this.filterNode = null;
     this.isPlaying = false;
 
     window.setTimeout(() => {
@@ -111,6 +165,7 @@ export class LucidWaveSynth {
         r?.stop();
         l?.disconnect();
         r?.disconnect();
+        f?.disconnect();
       } catch {
         // ignore already stopped
       }
@@ -210,6 +265,7 @@ export class LucidWaveSynth {
 
   public dispose(): void {
     this.stopWave();
+    this.stopNightKeepAlive();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

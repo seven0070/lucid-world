@@ -6,15 +6,18 @@ import {
   Clock,
   Headphones,
   Info,
+  Moon,
   Pause,
   Play,
   Radio,
   ShieldAlert,
+  Sparkles,
   Volume2,
   Waves,
 } from 'lucide-react';
 import {
   computeBinauralPair,
+  computeEffectiveFirstCueMin,
   computeUltradianRemWindows,
   formatCountdown,
   sampleBinauralEnvelope,
@@ -23,6 +26,7 @@ import {
   type NightSignalConfig,
   type WavePresetId,
 } from '@/lib/lucid-wave-engine';
+import type { WakeLockStatus } from '@/lib/wake-lock';
 
 interface NightWavePanelProps {
   config: NightSignalConfig;
@@ -31,11 +35,14 @@ interface NightWavePanelProps {
   isNightArmed: boolean;
   scheduleStatus: CueScheduleStatus | null;
   lastCueFiredAt: string | null;
+  wakeLockStatus?: WakeLockStatus;
   onUpdateConfig: (patch: Partial<NightSignalConfig>) => void;
   onSelectPreset: (presetId: WavePresetId) => void;
   onToggleWave: () => void;
   onTestTlrCue: () => void;
   onToggleNightArm: () => void;
+  onEnterBedsideMode?: () => void;
+  onStartWbtbSsild?: () => void;
 }
 
 export default function NightWavePanel({
@@ -45,11 +52,14 @@ export default function NightWavePanel({
   isNightArmed,
   scheduleStatus,
   lastCueFiredAt,
+  wakeLockStatus = 'idle',
   onUpdateConfig,
   onSelectPreset,
   onToggleWave,
   onTestTlrCue,
   onToggleNightArm,
+  onEnterBedsideMode,
+  onStartWbtbSsild,
 }: NightWavePanelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pair = useMemo(
@@ -384,23 +394,96 @@ export default function NightWavePanel({
           </label>
         </div>
 
-        <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-          <button
-            type="button"
-            onClick={onToggleNightArm}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
-              isNightArmed
-                ? 'bg-[#3b2025] hover:bg-[#4e2830] border border-[#f87171]/40 text-[#fecaca]'
-                : 'bg-[#1b342b] hover:bg-[#234338] border border-[#56b895]/50 text-[#a7f3d0]'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>
-              {isNightArmed
-                ? 'Disarm Night REM Signal'
-                : `Arm Night Signal (${config.cueCount} cues)`}
+        {/* Sleep-Onset Latency Offset + Effective First Cue */}
+        <div className="rounded-lg bg-[#10141e] border border-white/8 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <label className="flex-1 space-y-1">
+            <span className="flex justify-between text-[11px] text-[#b8c1d1]">
+              <span>Sleep-Onset Offset (time to fall asleep)</span>
+              <span className="font-mono text-[#d99b38]">+{config.sleepOnsetDelayMin}m</span>
             </span>
-          </button>
+            <input
+              type="range"
+              min={0}
+              max={60}
+              step={5}
+              value={config.sleepOnsetDelayMin}
+              onChange={(e) => onUpdateConfig({ sleepOnsetDelayMin: parseInt(e.target.value, 10) })}
+              className="w-full accent-[#d99b38] cursor-pointer"
+            />
+          </label>
+          <div className="text-[11px] font-mono text-[#9ca5b7] sm:text-right shrink-0">
+            <div>
+              Effective 1st cue:{' '}
+              <span className="text-white">
+                {computeEffectiveFirstCueMin(config) < 1
+                  ? `${Math.round(computeEffectiveFirstCueMin(config) * 60)}s`
+                  : `${(computeEffectiveFirstCueMin(config) / 60).toFixed(1)}h`}
+              </span>
+            </div>
+            <div className="text-[10px] mt-0.5">
+              Wake Lock:{' '}
+              <span
+                className={
+                  wakeLockStatus === 'active'
+                    ? 'text-[#6ee7b7]'
+                    : wakeLockStatus === 'unsupported' || wakeLockStatus === 'denied'
+                      ? 'text-[#fbbf24]'
+                      : 'text-[#8f99ad]'
+                }
+              >
+                {wakeLockStatus === 'active'
+                  ? 'Active'
+                  : wakeLockStatus === 'unsupported'
+                    ? 'Unavailable (keep screen awake)'
+                    : wakeLockStatus === 'denied'
+                      ? 'Denied (check power settings)'
+                      : 'Auto on Arm'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={onToggleNightArm}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                isNightArmed
+                  ? 'bg-[#3b2025] hover:bg-[#4e2830] border border-[#f87171]/40 text-[#fecaca]'
+                  : 'bg-[#1b342b] hover:bg-[#234338] border border-[#56b895]/50 text-[#a7f3d0]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>
+                {isNightArmed
+                  ? 'Disarm Night REM Signal'
+                  : `Arm Night Signal (${config.cueCount} cues)`}
+              </span>
+            </button>
+
+            {onEnterBedsideMode && (
+              <button
+                type="button"
+                onClick={onEnterBedsideMode}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0d1018] hover:bg-[#171d2b] border border-white/14 text-xs font-medium text-[#e2e7f0] transition-colors"
+              >
+                <Moon className="w-3.5 h-3.5 text-[#d99b38]" />
+                <span>Bedside Blackout</span>
+              </button>
+            )}
+
+            {onStartWbtbSsild && (
+              <button
+                type="button"
+                onClick={onStartWbtbSsild}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#251a1d] hover:bg-[#332227] border border-[#f87171]/35 text-xs font-medium text-[#fca5a5] transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>WBTB + SSILD (4 Cycles)</span>
+              </button>
+            )}
+          </div>
 
           <div className="text-[11px] text-[#9ca5b7]">
             {lastCueFiredAt

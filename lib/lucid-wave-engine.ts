@@ -86,6 +86,8 @@ export interface NightSignalConfig {
   beatHz: number;
   /** Safe normalized volume: strictly capped between 0.02 and 0.35 */
   volume: number;
+  /** Estimated minutes to fall asleep before counting ultradian REM cycles (0..60) */
+  sleepOnsetDelayMin: number;
   /** Delay before first REM-window signal in minutes (e.g. 270 min = 4.5 hours, or 0.25 min for quick test) */
   firstCueDelayMin: number;
   /** Interval between subsequent gentle REM cue pulses in minutes */
@@ -105,6 +107,7 @@ export const DEFAULT_NIGHT_SIGNAL_CONFIG: NightSignalConfig = {
   baseHz: 200,
   beatHz: 40,
   volume: 0.14,
+  sleepOnsetDelayMin: 20,
   firstCueDelayMin: 270, // 4.5 hours -> Cycle 3 REM onset
   cueIntervalMin: 15,
   cueCount: 4,
@@ -112,6 +115,81 @@ export const DEFAULT_NIGHT_SIGNAL_CONFIG: NightSignalConfig = {
   whisperIntention: false,
   pairWithRehearsalAnomalies: true,
 };
+
+export type TlrCueOutcome = 'heard_in_dream' | 'woke_me_up' | 'missed';
+
+export interface SsildPhase {
+  id: 'sight' | 'sound' | 'body';
+  label: string;
+  durationSec: number;
+  instruction: string;
+}
+
+export const SSILD_PHASES: readonly SsildPhase[] = [
+  {
+    id: 'sight',
+    label: 'Sight (Closed Eyes)',
+    durationSec: 30,
+    instruction:
+      'Keep your eyes gently closed and rest attention on faint shapes, colors, or darkness behind your eyelids without straining.',
+  },
+  {
+    id: 'sound',
+    label: 'Sound (Ambient Listening)',
+    durationSec: 30,
+    instruction:
+      'Shift attention to quiet ambient sounds—room air, distant hum, or inner quiet—without labeling or forcing anything.',
+  },
+  {
+    id: 'body',
+    label: 'Body (Weight & Touch)',
+    durationSec: 30,
+    instruction:
+      'Notice the weight of your limbs on the mattress, air on your skin, and subtle tingling or floating sensations.',
+  },
+] as const;
+
+export function computeEffectiveFirstCueMin(
+  config: Pick<NightSignalConfig, 'firstCueDelayMin' | 'sleepOnsetDelayMin'>
+): number {
+  const base = Number.isFinite(config.firstCueDelayMin) ? config.firstCueDelayMin : 270;
+  // Preserve rapid demo tests (< 1 min) without adding sleep latency
+  if (base < 1) return base;
+  const onset = Math.max(
+    0,
+    Math.min(90, Number.isFinite(config.sleepOnsetDelayMin) ? config.sleepOnsetDelayMin : 0)
+  );
+  return Math.round((base + onset) * 100) / 100;
+}
+
+export function tuneTlrFromOutcome(
+  config: NightSignalConfig,
+  outcome: TlrCueOutcome
+): { nextConfig: NightSignalConfig; summary: string } {
+  if (outcome === 'heard_in_dream') {
+    return {
+      nextConfig: { ...config },
+      summary: `Locked in optimal TLR settings (${Math.round(config.volume * 100)}% gain, ${config.firstCueDelayMin}m REM target).`,
+    };
+  }
+  if (outcome === 'woke_me_up') {
+    const nextVol = clampVolume(config.volume - 0.03);
+    return {
+      nextConfig: { ...config, volume: nextVol },
+      summary: `Lowered TLR cue volume to ${Math.round(nextVol * 100)}% so future cues enter REM without waking you.`,
+    };
+  }
+  // missed -> nudge volume gently up (still <= 0.35) and shift REM window +10 min toward later deeper REM
+  const nextVol = clampVolume(config.volume + 0.02);
+  const nextDelay =
+    config.firstCueDelayMin >= 1
+      ? Math.max(60, Math.min(420, Math.round(config.firstCueDelayMin + 10)))
+      : config.firstCueDelayMin;
+  return {
+    nextConfig: { ...config, volume: nextVol, firstCueDelayMin: nextDelay },
+    summary: `Nudged TLR gain to ${Math.round(nextVol * 100)}% and shifted REM target to ${nextDelay}m to catch longer late-night REM.`,
+  };
+}
 
 export function clampVolume(vol: number): number {
   if (!Number.isFinite(vol)) return 0.14;
