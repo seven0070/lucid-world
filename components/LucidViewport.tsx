@@ -26,6 +26,14 @@ import {
   disposeObject3D,
   type ModelFactoryContext,
 } from '@/lib/dream-models';
+import {
+  computeCameraRollTarget,
+  computeInstabilityEffects,
+  getPlaqueVariants,
+  stepLookAwayHysteresis,
+  type ActiveAnomalyVisual,
+  type LookAwayTrackerState,
+} from '@/lib/perceptual-anomalies';
 
 export interface CameraSnapshot {
   position: Vec3;
@@ -45,6 +53,8 @@ interface LucidViewportProps {
   environment: DreamEnvironment;
   explorationMode: ExplorationMode;
   selectedEntityId: string | null;
+  dreamInstability?: number;
+  activeAnomaly?: ActiveAnomalyVisual | null;
   onSelectEntity: (id: string | null) => void;
   onGroundTeleport?: (pos: Vec3) => void;
   viewportRef: React.MutableRefObject<LucidViewportHandle | null>;
@@ -56,6 +66,7 @@ const _vRight = new THREE.Vector3();
 const _vUp = new THREE.Vector3(0, 1, 0);
 const _vMove = new THREE.Vector3();
 const _vLookTarget = new THREE.Vector3();
+const _vToTarget = new THREE.Vector3();
 const _dummyMat = new THREE.Matrix4();
 const _dummyPos = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
@@ -86,6 +97,8 @@ export default function LucidViewport({
   environment,
   explorationMode,
   selectedEntityId,
+  dreamInstability = 0,
+  activeAnomaly = null,
   onSelectEntity,
   onGroundTeleport,
   viewportRef,
@@ -99,6 +112,8 @@ export default function LucidViewport({
   const envRef = useRef<DreamEnvironment>(environment);
   const modeRef = useRef<ExplorationMode>(explorationMode);
   const selectedIdRef = useRef<string | null>(selectedEntityId);
+  const instabilityRef = useRef<number>(dreamInstability);
+  const anomalyRef = useRef<ActiveAnomalyVisual | null>(activeAnomaly);
   const onSelectRef = useRef(onSelectEntity);
   const onTeleportRef = useRef(onGroundTeleport);
 
@@ -108,9 +123,12 @@ export default function LucidViewport({
   useEffect(() => {
     physicsRef.current = physics;
     modeRef.current = explorationMode;
+    instabilityRef.current = dreamInstability;
+    anomalyRef.current = activeAnomaly;
     onSelectRef.current = onSelectEntity;
     onTeleportRef.current = onGroundTeleport;
-  }, [physics, explorationMode, onSelectEntity, onGroundTeleport]);
+    syncSceneRef.current?.();
+  }, [physics, explorationMode, dreamInstability, activeAnomaly, onSelectEntity, onGroundTeleport]);
 
   useEffect(() => {
     entitiesRef.current = entities;
@@ -355,6 +373,57 @@ export default function LucidViewport({
     starMesh.instanceMatrix.needsUpdate = true;
     scene.add(starMesh);
 
+    // Floating 3D Dream Sign Plaque (mutates on look-away / look-back during text_mutate anomalies)
+    const plaqueCanvas = document.createElement('canvas');
+    plaqueCanvas.width = 512;
+    plaqueCanvas.height = 192;
+    const plaqueCtx = plaqueCanvas.getContext('2d');
+    const plaqueTexture = new THREE.CanvasTexture(plaqueCanvas);
+    plaqueTexture.colorSpace = THREE.SRGBColorSpace;
+    const plaqueGeo = new THREE.PlaneGeometry(3.4, 1.28);
+    const plaqueMat = new THREE.MeshBasicMaterial({
+      map: plaqueTexture,
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+    const plaqueMesh = new THREE.Mesh(plaqueGeo, plaqueMat);
+    plaqueMesh.visible = false;
+    scene.add(plaqueMesh);
+
+    let plaqueLookState: LookAwayTrackerState = { wasLooking: false, hasSeenOnce: false, mutationIndex: 0 };
+    let plaqueSignature = '';
+    let peripheralWasAway = false;
+    let currentRollZ = 0;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const drawPlaqueText = (line: string, mutationCount: number) => {
+      if (!plaqueCtx) return;
+      plaqueCtx.fillStyle = '#111622';
+      plaqueCtx.fillRect(0, 0, 512, 192);
+      plaqueCtx.strokeStyle = mutationCount > 0 ? '#56b895' : '#d99b38';
+      plaqueCtx.lineWidth = 6;
+      plaqueCtx.strokeRect(8, 8, 496, 176);
+      plaqueCtx.fillStyle = '#9ca5b7';
+      plaqueCtx.font = '600 20px monospace';
+      plaqueCtx.textAlign = 'center';
+      plaqueCtx.fillText('OBSERVE · LOOK AWAY · REREAD', 256, 54);
+      plaqueCtx.fillStyle = '#f8fafc';
+      plaqueCtx.font = '700 32px monospace';
+      plaqueCtx.fillText(line.slice(0, 26), 256, 118);
+      plaqueCtx.fillStyle = mutationCount > 0 ? '#7de0ba' : '#e6b35a';
+      plaqueCtx.font = '500 18px monospace';
+      plaqueCtx.fillText(
+        mutationCount > 0 ? `SHIFT DETECTED ×${mutationCount}` : 'REALITY CHECK PLAQUE',
+        256,
+        158
+      );
+      plaqueTexture.needsUpdate = true;
+    };
+
     // Dynamic Entity Registry (id -> { group, signature, state })
     interface ActiveMeshRecord {
       group: THREE.Group;
@@ -380,6 +449,7 @@ export default function LucidViewport({
     const syncEntitiesAndEnvironment = () => {
       const env = envRef.current;
       const atmo = ATMOSPHERE_META[env.atmosphere];
+      const instFx = computeInstabilityEffects(instabilityRef.current, prefersReducedMotion);
 
       // Update atmosphere sky/fog/lights
       const isSubmerged =
@@ -391,8 +461,26 @@ export default function LucidViewport({
       scene.background = bgColor;
       scene.fog = new THREE.FogExp2(
         fogColor.getHex(),
-        isSubmerged ? 0.036 : atmo.fogDensity
+        (isSubmerged ? 0.036 : atmo.fogDensity) * instFx.fogMultiplier
       );
+
+      // Sync floating Dream Sign Plaque for active text_mutate anomalies
+      const anom = anomalyRef.current;
+      if (anom && anom.effect === 'text_mutate') {
+        const nextSig = `${anom.placeName}|${anom.description}|${anom.seed}`;
+        if (nextSig !== plaqueSignature) {
+          plaqueSignature = nextSig;
+          plaqueLookState = { wasLooking: false, hasSeenOnce: false, mutationIndex: 0 };
+          const variants = getPlaqueVariants(anom.placeName, anom.description);
+          drawPlaqueText(variants[0], 0);
+        }
+        const floorY = groundHeightAt(anom.position.x, anom.position.z, env.terrain);
+        plaqueMesh.position.set(anom.position.x, floorY + 3.4, anom.position.z);
+        plaqueMesh.visible = true;
+      } else {
+        plaqueMesh.visible = false;
+        plaqueSignature = '';
+      }
       keyLight.color.set(atmo.sunHex);
       keyLight.intensity = atmo.sunIntensity;
       hemiLight.color.set(atmo.hemiSkyHex);
@@ -783,10 +871,37 @@ export default function LucidViewport({
         }
 
         camera.position.lerp(camState.targetPos, damp);
+
+        // Apply subtle horizon tilt & instability sway (strictly zero under prefers-reduced-motion)
+        const activeAnom = anomalyRef.current;
+        const instFx = computeInstabilityEffects(instabilityRef.current, prefersReducedMotion);
+        const targetRoll =
+          computeCameraRollTarget(activeAnom?.effect ?? null, prefersReducedMotion) +
+          (instFx.swayAmplitude > 0 ? Math.sin(elapsedSim * 3.1) * instFx.swayAmplitude : 0);
+        currentRollZ += (targetRoll - currentRollZ) * (1 - Math.exp(-4.0 * rawDt));
+        camera.rotation.z = currentRollZ;
+      }
+
+      // Live look-away / look-back plaque mutation (text_mutate anomaly)
+      const activeAnom = anomalyRef.current;
+      if (plaqueMesh.visible && activeAnom && activeAnom.effect === 'text_mutate') {
+        plaqueMesh.lookAt(camera.position.x, plaqueMesh.position.y, camera.position.z);
+        camera.getWorldDirection(_vForward);
+        _vToTarget.subVectors(plaqueMesh.position, camera.position).normalize();
+        const dot = _vForward.dot(_vToTarget);
+        const step = stepLookAwayHysteresis(plaqueLookState, dot);
+        plaqueLookState = step.next;
+        if (step.mutated) {
+          const variants = getPlaqueVariants(activeAnom.placeName, activeAnom.description);
+          const nextText = variants[plaqueLookState.mutationIndex % variants.length];
+          drawPlaqueText(nextText, plaqueLookState.mutationIndex);
+        }
       }
 
       // 2. Step Physics, Autonomous Dream Characters & Non-Euclidean Spatial Warp
       let selectedRec: ActiveMeshRecord | null = null;
+      const reverseSpinMul = activeAnom?.effect === 'reverse_time' ? -1.4 : 1.0;
+
       for (const [id, rec] of entityRecords.entries()) {
         // Vertical gravity/time physics
         const steppedY = stepEntityPhysics(
@@ -798,20 +913,55 @@ export default function LucidViewport({
         rec.pos.y = steppedY.y;
         rec.velocityY = steppedY.velocityY;
 
-        // Autonomous dream character movement
+        // Autonomous dream character movement + proximity gaze turning (< 8m)
         if (rec.isCharacter) {
-          const steppedChar = stepCharacterWander(
-            rec.pos,
-            rec.heading,
-            phys.timeScale,
-            env.terrain,
-            rawDt,
-            rec.seed
-          );
-          rec.pos.x = steppedChar.position.x;
-          rec.pos.z = steppedChar.position.z;
-          rec.heading = steppedChar.heading;
-          rec.group.rotation.y = rec.heading;
+          const dxCam = camera.position.x - rec.pos.x;
+          const dzCam = camera.position.z - rec.pos.z;
+          const distToCam = Math.hypot(dxCam, dzCam);
+          if (distToCam < 8.0) {
+            const targetYaw = Math.atan2(dxCam, dzCam);
+            const deltaAngle = Math.atan2(
+              Math.sin(targetYaw - rec.heading),
+              Math.cos(targetYaw - rec.heading)
+            );
+            rec.heading += deltaAngle * (1 - Math.exp(-5.0 * rawDt));
+            rec.group.rotation.y = rec.heading;
+          } else {
+            const steppedChar = stepCharacterWander(
+              rec.pos,
+              rec.heading,
+              phys.timeScale,
+              env.terrain,
+              rawDt,
+              rec.seed
+            );
+            rec.pos.x = steppedChar.position.x;
+            rec.pos.z = steppedChar.position.z;
+            rec.heading = steppedChar.heading;
+            rec.group.rotation.y = rec.heading;
+          }
+        }
+
+        // Peripheral shift anomaly: subtly rotate active anomaly node when it leaves & re-enters FOV
+        if (
+          activeAnom &&
+          activeAnom.effect === 'peripheral_shift' &&
+          !rec.isCharacter &&
+          Math.hypot(rec.pos.x - activeAnom.position.x, rec.pos.z - activeAnom.position.z) < 2.5
+        ) {
+          camera.getWorldDirection(_vForward);
+          _vToTarget.set(
+            rec.pos.x - camera.position.x,
+            rec.pos.y - camera.position.y,
+            rec.pos.z - camera.position.z
+          ).normalize();
+          const dot = _vForward.dot(_vToTarget);
+          if (dot < 0.25) {
+            peripheralWasAway = true;
+          } else if (peripheralWasAway && dot > 0.65) {
+            peripheralWasAway = false;
+            rec.group.rotation.y += 0.45;
+          }
         }
 
         // Spatial distortion breathing wave
@@ -832,13 +982,13 @@ export default function LucidViewport({
         // Animate internal sub-parts (orrery gimbals, floating cores, halos)
         for (const child of rec.group.children) {
           if (child.name === 'anim_spin_y') {
-            child.rotation.y += rawDt * 0.75 * phys.timeScale;
+            child.rotation.y += rawDt * 0.75 * phys.timeScale * reverseSpinMul;
           } else if (child.name === 'anim_gimbal_a') {
-            child.rotation.x += rawDt * 0.6 * phys.timeScale;
-            child.rotation.z += rawDt * 0.4 * phys.timeScale;
+            child.rotation.x += rawDt * 0.6 * phys.timeScale * reverseSpinMul;
+            child.rotation.z += rawDt * 0.4 * phys.timeScale * reverseSpinMul;
           } else if (child.name === 'anim_gimbal_b') {
-            child.rotation.y -= rawDt * 0.85 * phys.timeScale;
-            child.rotation.z += rawDt * 0.35 * phys.timeScale;
+            child.rotation.y -= rawDt * 0.85 * phys.timeScale * reverseSpinMul;
+            child.rotation.z += rawDt * 0.35 * phys.timeScale * reverseSpinMul;
           } else if (child.name === 'anim_float') {
             child.position.y += Math.sin(elapsedSim * 2.2 + rec.seed) * 0.002 * phys.timeScale;
           }
@@ -936,6 +1086,9 @@ export default function LucidViewport({
       particleMat.dispose();
       starGeo.dispose();
       starMat.dispose();
+      plaqueGeo.dispose();
+      plaqueMat.dispose();
+      plaqueTexture.dispose();
       sharedBumpMap.dispose();
       sharedShadowMap.dispose();
       envRT.dispose();

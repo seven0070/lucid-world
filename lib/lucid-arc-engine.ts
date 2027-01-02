@@ -1105,7 +1105,7 @@ export function groundDreamStability(state: ArcProgressionState): {
       ...dream.trace,
       {
         step: dream.stepsTaken,
-        phase: 'lucid',
+        phase: 'lucid' as NightPhase,
         placeIndex: dream.currentPlaceIndex,
         text: message,
       },

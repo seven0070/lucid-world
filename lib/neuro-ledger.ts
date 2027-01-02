@@ -741,7 +741,7 @@ export function parseImportedMemories(
           ? obj.speaker_role
           : 'human';
       const tags = Array.isArray(obj.tags)
-        ? obj.tags.filter((t): t is string => typeof t === 'string')
+        ? obj.tags.filter((t: unknown): t is string => typeof t === 'string')
         : obj.lucid !== undefined
           ? ['dream:real_journal']
           : ['waking:day_residue'];
