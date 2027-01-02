@@ -82,12 +82,19 @@ def run_entanglement(shots: int = 1000, seed: int = 101) -> Dict[str, Any]:
     }
 
 
-def run_teleportation_forward(trials: int = 400, seed: int = 202) -> Dict[str, Any]:
+def run_teleportation_forward(trials: int = 2000, seed: int = 202) -> Dict[str, Any]:
     """Observer (4D) -> Observed (5D): entering the dream.
-    q0 = observer state |psi>, q1 = observer EPR half, q2 = observed EPR half."""
+    q0 = observer state |psi>, q1 = observer EPR half, q2 = observed EPR half.
+    Verifies all four Bell outcomes (00->I, 01->X, 10->Z, 11->XZ), no-cloning
+    (source qubit q0 collapses after Bell measurement), and no-FTL (Bob is ~0.5
+    noise until the two classical bits arrive)."""
     rng = random.Random(seed)
     fid_with_anchor = 0.0
     fid_without_anchor = 0.0
+    alice_post_fid = 0.0
+    pauli_map = {"00": "I", "01": "X", "10": "Z", "11": "XZ"}
+    outcome_counts = {"00": 0, "01": 0, "10": 0, "11": 0}
+    outcome_fid_sums = {"00": 0.0, "01": 0.0, "10": 0.0, "11": 0.0}
 
     for _ in range(trials):
         psi = random_bloch_state(rng)
@@ -97,6 +104,12 @@ def run_teleportation_forward(trials: int = 400, seed: int = 202) -> Dict[str, A
 
         # Observer Bell measurement on (q0, q1)
         m0, m1, st = bell_measure(st, 3, 0, 1, rng)
+        bits = f"{m0}{m1}"
+        outcome_counts[bits] += 1
+
+        # No-cloning check: source qubit q0 collapsed to |m0>
+        alice_raw = extract_single_qubit(st, 3, 0)
+        alice_post_fid += fidelity(psi, alice_raw)
 
         # Before classical anchor bits arrive (normal dream = noise)
         bob_raw = extract_single_qubit(st, 3, 2)
@@ -108,13 +121,29 @@ def run_teleportation_forward(trials: int = 400, seed: int = 202) -> Dict[str, A
         if m0:
             st = apply_1q(st, 3, 2, Z)
         bob_corrected = extract_single_qubit(st, 3, 2)
-        fid_with_anchor += fidelity(psi, bob_corrected)
+        f_corr = fidelity(psi, bob_corrected)
+        fid_with_anchor += f_corr
+        outcome_fid_sums[bits] += f_corr
+
+    breakdown = {
+        f"{bits}->{pauli_map[bits]}": {
+            "count": outcome_counts[bits],
+            "share_pct": round(100.0 * outcome_counts[bits] / trials, 2),
+            "avg_fidelity": round(outcome_fid_sums[bits] / outcome_counts[bits], 6)
+            if outcome_counts[bits]
+            else 0.0,
+        }
+        for bits in ("00", "01", "10", "11")
+    }
 
     return {
         "ladder_role": "4D observer -> 5D observed (entering the dream; classical channel = anchor)",
         "trials": trials,
         "avg_fidelity_with_classical_anchor": round(fid_with_anchor / trials, 6),
         "avg_fidelity_without_classical_anchor": round(fid_without_anchor / trials, 4),
+        "source_post_measurement_avg_fidelity": round(alice_post_fid / trials, 4),
+        "no_cloning_holds": (alice_post_fid / trials) < 0.60,
+        "pauli_correction_breakdown": breakdown,
     }
 
 
@@ -244,11 +273,16 @@ def main() -> None:
         f"Bob marginal P(1|Z)={ent['observed_marginal_p1_given_observer_z']}, "
         f"P(1|X)={ent['observed_marginal_p1_given_observer_x']}"
     )
-    print(
-        f"[2] Teleportation (enter dream): "
-        f"with anchor={tel['avg_fidelity_with_classical_anchor']:.4f}, "
-        f"without anchor={tel['avg_fidelity_without_classical_anchor']:.4f}"
+    pauli_summary = ", ".join(
+        f"{k}={v['count']}" for k, v in tel["pauli_correction_breakdown"].items()
     )
+    print(
+        f"[2] Teleportation ({tel['trials']} trials): "
+        f"with anchor={tel['avg_fidelity_with_classical_anchor']:.4f}, "
+        f"without anchor={tel['avg_fidelity_without_classical_anchor']:.4f}, "
+        f"source post-meas={tel['source_post_measurement_avg_fidelity']:.4f} (no-cloning={tel['no_cloning_holds']})"
+    )
+    print(f"    Bell outcomes & Pauli fixes: {pauli_summary}")
     print(
         f"[3] Entanglement Swapping (7D): "
         f"Z={swp['end_to_end_z_same_outcome_pct']}%, "

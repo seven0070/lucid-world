@@ -12,9 +12,33 @@
   },
   "teleportation_enter_dream": {
     "ladder_role": "4D observer -> 5D observed (entering the dream; classical channel = anchor)",
-    "trials": 400,
+    "trials": 2000,
     "avg_fidelity_with_classical_anchor": 1.0,
-    "avg_fidelity_without_classical_anchor": 0.5073
+    "avg_fidelity_without_classical_anchor": 0.4905,
+    "source_post_measurement_avg_fidelity": 0.4973,
+    "no_cloning_holds": true,
+    "pauli_correction_breakdown": {
+      "00->I": {
+        "count": 501,
+        "share_pct": 25.05,
+        "avg_fidelity": 1.0
+      },
+      "01->X": {
+        "count": 508,
+        "share_pct": 25.4,
+        "avg_fidelity": 1.0
+      },
+      "10->Z": {
+        "count": 478,
+        "share_pct": 23.9,
+        "avg_fidelity": 1.0
+      },
+      "11->XZ": {
+        "count": 513,
+        "share_pct": 25.65,
+        "avg_fidelity": 1.0
+      }
+    }
   },
   "entanglement_swapping_7d": {
     "ladder_role": "7D co-authorship (A~~~M and M~~~B -> A~~~~~~~B; shared dream)",

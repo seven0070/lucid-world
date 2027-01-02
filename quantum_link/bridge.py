@@ -144,7 +144,8 @@ def log_morning(
 
     state["anchor"] = anchor_after
     state["skill"] = skill
-    state["reports"] += 1
+    if journaled:
+        state["reports"] += 1
 
     # Estimate carry/recall score in [0, 1] if caller didn't pass an explicit rating
     if recall_score is None:

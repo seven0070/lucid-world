@@ -16,9 +16,18 @@ class TestQuantumLink(unittest.TestCase):
         self.assertTrue(ent["no_signaling_holds"])
 
         tel = res["teleportation_enter_dream"]
+        self.assertEqual(tel["trials"], 2000)
         self.assertAlmostEqual(tel["avg_fidelity_with_classical_anchor"], 1.0, places=5)
-        self.assertGreater(tel["avg_fidelity_without_classical_anchor"], 0.35)
-        self.assertLess(tel["avg_fidelity_without_classical_anchor"], 0.65)
+        self.assertGreater(tel["avg_fidelity_without_classical_anchor"], 0.40)
+        self.assertLess(tel["avg_fidelity_without_classical_anchor"], 0.60)
+        self.assertTrue(tel["no_cloning_holds"])
+        breakdown = tel["pauli_correction_breakdown"]
+        self.assertEqual(set(breakdown.keys()), {"00->I", "01->X", "10->Z", "11->XZ"})
+        self.assertEqual(sum(v["count"] for v in breakdown.values()), 2000)
+        for v in breakdown.values():
+            self.assertAlmostEqual(v["avg_fidelity"], 1.0, places=5)
+            self.assertGreater(v["share_pct"], 20.0)
+            self.assertLess(v["share_pct"], 30.0)
 
         swp = res["entanglement_swapping_7d"]
         self.assertEqual(swp["end_to_end_z_same_outcome_pct"], 100.0)
@@ -75,7 +84,7 @@ class TestQuantumLink(unittest.TestCase):
                 base_dir=d,
             )
             rep = bridge.get_report(d)
-            self.assertEqual(rep["reports"], 2)
+            self.assertEqual(rep["reports"], 1)
             self.assertEqual(rep["lucid_reports"], 1)
             self.assertAlmostEqual(rep["anchor"], 0.33, places=3)
             self.assertGreater(rep["prediction_check"]["carry_delta"], 0.4)
